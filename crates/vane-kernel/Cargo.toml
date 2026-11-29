@@ -41,6 +41,8 @@ bytes = { workspace = true }
 slab-pool = { workspace = true }
 vane-observe = { workspace = true }
 loom = { workspace = true, optional = true }
+# Estate canonical lock-free SPSC (L0 leaf): the padded Vyukov ring.
+ds-ring = { workspace = true }
 thiserror = { workspace = true }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 

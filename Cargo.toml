@@ -53,6 +53,7 @@ vane-plugins = { version = "0.5.3", path = "crates/vane-plugins" }
 # WyattAu kit ecosystem (reuse, do not reinvent)
 shm-rings = "1"
 slab-pool = "0.1"
+ds-ring = "=0.2.0"
 throttle-kit = "2"
 breaker = "2.0"
 healthkit = "1.0"
