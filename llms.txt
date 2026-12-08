@@ -23,10 +23,10 @@
 - [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
 - [Estate tools](https://tools.wyattau.com/)
 
-## Documentation
+## Related estate sites
 
-- [Documentation home](https://vane.wyattau.com/docs/)
-- [Architecture](https://vane.wyattau.com/docs/architecture.html)
-- [Crates](https://vane.wyattau.com/docs/crates.html)
-- [Quickstart](https://vane.wyattau.com/docs/quickstart.html)
-- [FAQ](https://vane.wyattau.com/docs/faq.html)
+- [axum-stack](https://axum-stack.wyattau.com/): same estate area, Axum server utilities (shutdown, CORS, health routes).
+- [breaker](https://breaker.wyattau.com/): same estate area, Circuit breaker.
+- [fetch-kit](https://fetch-kit.wyattau.com/): same estate area, HTTP client; supersedes resilient-fetch (still pinned for the migration round).
+- [idempotency-kit](https://idempotency-kit.wyattau.com/): same estate area, Idempotency keys; composed by ledger-kit + webhook suite.
+- [mail-sync-kit](https://mail-sync-kit.wyattau.com/): same estate area, IMAP/JMAP/SMTP sync.
