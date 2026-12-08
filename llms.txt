@@ -1,20 +1,20 @@
 # vane
 
-> . Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+> Rust SDK for Vane's shared-memory sidecar transport. Part of the WyattAu estate: https://wyattsnotes.wyattau.com
 
 ## Crates
 
-- [vane-client-sdk](https://docs.rs/vane-client-sdk): v?, 
-- [vane-control](https://docs.rs/vane-control): v?, 
-- [vane-filters](https://docs.rs/vane-filters): v?, 
-- [vane-kernel](https://docs.rs/vane-kernel): v?, 
-- [vane-observe](https://docs.rs/vane-observe): v?, 
-- [vane-plugins](https://docs.rs/vane-plugins): v?, 
-- [vane-proto](https://docs.rs/vane-proto): v?, 
-- [vane-proxy](https://docs.rs/vane-proxy): v?, 
-- [vane-router](https://docs.rs/vane-router): v?, 
-- [vane-shm](https://docs.rs/vane-shm): v?, 
-- [vane-tls](https://docs.rs/vane-tls): v?, 
+- [vane-client-sdk](https://docs.rs/vane-client-sdk): v0.5.4, Rust SDK for Vane's shared-memory sidecar transport
+- [vane-control](https://docs.rs/vane-control): v0.13.1, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
+- [vane-filters](https://docs.rs/vane-filters): v0.6.2, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
+- [vane-kernel](https://docs.rs/vane-kernel): v0.9.3, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
+- [vane-observe](https://docs.rs/vane-observe): v0.5.4, Lock-free metrics, non-blocking log ring, and W3C trace context for the Vane data plane
+- [vane-plugins](https://docs.rs/vane-plugins): v0.5.4, Wasmtime-based plugin sandbox for Vane request pipelines
+- [vane-proto](https://docs.rs/vane-proto): v0.7.2, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
+- [vane-proxy](https://docs.rs/vane-proxy): v0.16.1, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
+- [vane-router](https://docs.rs/vane-router): v0.8.0, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
+- [vane-shm](https://docs.rs/vane-shm): v0.5.6, POSIX SHM sidecar transport, zero-loss hot upgrade, and C ABI for Vane
+- [vane-tls](https://docs.rs/vane-tls): v0.6.3, L4/L7 reverse proxy,edge gateway, micro sidecar monorepo
 
 ## Docs
 
