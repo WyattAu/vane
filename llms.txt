@@ -22,3 +22,11 @@
 - [Source](https://github.com/WyattAu/vane)
 - [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
 - [Estate tools](https://tools.wyattau.com/)
+
+## Documentation
+
+- [Documentation home](https://vane.wyattau.com/docs/)
+- [Architecture](https://vane.wyattau.com/docs/architecture.html)
+- [Crates](https://vane.wyattau.com/docs/crates.html)
+- [Quickstart](https://vane.wyattau.com/docs/quickstart.html)
+- [FAQ](https://vane.wyattau.com/docs/faq.html)
