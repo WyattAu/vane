@@ -19,6 +19,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
 
+permissions:
+  contents: read
+
 jobs:
   quality:
     # Pinned to the last-known-good kit while engineering-standards#6
@@ -148,6 +151,7 @@ jobs:
   bench-budgets:
     name: bench budgets (percentile-kit)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache
