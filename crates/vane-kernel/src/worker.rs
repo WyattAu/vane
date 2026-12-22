@@ -1895,7 +1895,7 @@ mod body_splice_worker_tests {
                 config: WorkerConfig::default(),
                 connections,
             },
-            engine: Box::new(engine),
+            engine,
             pool,
             data_pool: Vec::new(),
             slab: SessionSlab::new(64).expect("slab"),
