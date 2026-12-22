@@ -47,8 +47,8 @@ pub struct Token(u64);
 
 impl Token {
     const OP_BITS: u64 = 8;
-    const GEN_BITS: u64 = 16;
-    const SLOT_BITS: u64 = 24;
+    const GEN_BITS: u64 = 24;
+    const SLOT_BITS: u64 = 20;
     const SLOT_SHIFT: u64 = Self::OP_BITS + Self::GEN_BITS;
     const AUX_SHIFT: u64 = Self::SLOT_SHIFT + Self::SLOT_BITS;
 

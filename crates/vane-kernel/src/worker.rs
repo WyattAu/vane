@@ -1827,13 +1827,11 @@ pub fn spawn(
         let pool = BufferPool::new(pool_slots, buf_size).expect("fixed pool allocation");
         let data_pool: Vec<Vec<u8>> = Vec::with_capacity(pool_slots);
         let engine: Box<dyn Engine> = if force_mio {
-            Box::new(crate::engine::mio_engine::MioEngine::new(&pool).expect("mio engine init"))
+            crate::engine::create_mio_engine(&pool).expect("mio engine init")
         } else {
             match create_engine(ring_entries, Some(&pool), sqpoll) {
                 Ok(e) => e,
-                Err(_) => Box::new(
-                    crate::engine::mio_engine::MioEngine::new(&pool).expect("mio fallback"),
-                ),
+                Err(_) => crate::engine::create_mio_engine(&pool).expect("mio fallback"),
             }
         };
         let slab = SessionSlab::new(max_sessions).expect("session slab");
@@ -1882,8 +1880,8 @@ mod body_splice_worker_tests {
 
     fn test_worker() -> WorkerState {
         let pool = BufferPool::new(8, 16384).expect("pool");
-        let engine = crate::engine::uring::UringEngine::new(64, Some(&pool), false)
-            .expect("io_uring available");
+        let engine =
+            crate::engine::create_uring_engine(64, &pool, false).expect("io_uring available");
         let registry = Arc::new(Registry::new());
         let connections = registry.register(
             "vane_test_connections",
@@ -1897,7 +1895,7 @@ mod body_splice_worker_tests {
                 config: WorkerConfig::default(),
                 connections,
             },
-            engine: Box::new(engine),
+            engine,
             pool,
             data_pool: Vec::new(),
             slab: SessionSlab::new(64).expect("slab"),
