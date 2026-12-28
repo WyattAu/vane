@@ -3,6 +3,7 @@
 name: ci
 
 on:
+  merge_group:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -18,6 +19,9 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'push' }}
+
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -148,6 +152,7 @@ jobs:
   bench-budgets:
     name: bench budgets (percentile-kit)
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: sccache

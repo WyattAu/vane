@@ -1002,6 +1002,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds-ring"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ff320246e19e07635f9e85da4df380bc07fda269cebb6b63e1c91cbb1165644"
+dependencies = [
+ "loom",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1543,7 +1552,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
 ]
 
 [[package]]
@@ -2338,7 +2346,7 @@ dependencies = [
  "bytes",
  "http",
  "opentelemetry",
- "reqwest 0.13.5",
+ "reqwest",
 ]
 
 [[package]]
@@ -2353,7 +2361,7 @@ dependencies = [
  "opentelemetry-proto",
  "opentelemetry_sdk",
  "prost",
- "reqwest 0.13.5",
+ "reqwest",
  "thiserror 2.0.20",
 ]
 
@@ -2680,6 +2688,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "fastbloom",
  "getrandom 0.4.3",
@@ -2748,7 +2757,6 @@ version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e058c7de0b26af77780c769414d6257830bb240f3c38477dbc2c16e5f54d6d4c"
 dependencies = [
- "libc",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
 ]
@@ -2936,11 +2944,11 @@ dependencies = [
 
 [[package]]
 name = "reqwest"
-version = "0.12.28"
+version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
+checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "futures-channel",
  "futures-core",
@@ -2959,44 +2967,12 @@ dependencies = [
  "quinn",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
- "tower",
- "tower-http",
- "tower-service",
- "url",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "webpki-roots",
-]
-
-[[package]]
-name = "reqwest"
-version = "0.13.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "futures-channel",
- "futures-core",
- "futures-util",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "js-sys",
- "log",
- "percent-encoding",
- "pin-project-lite",
- "sync_wrapper",
- "tokio",
  "tower",
  "tower-http",
  "tower-service",
@@ -4135,7 +4111,7 @@ dependencies = [
  "notify",
  "rand 0.9.5",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "ring",
  "rustls",
  "rustls-pki-types",
@@ -4177,6 +4153,7 @@ version = "0.9.3"
 dependencies = [
  "bytes",
  "core_affinity",
+ "ds-ring",
  "io-uring",
  "libc",
  "loom",
@@ -4255,7 +4232,7 @@ dependencies = [
  "pem-rfc7468",
  "quinn",
  "rcgen",
- "reqwest 0.12.28",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",
@@ -4805,15 +4782,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "webpki-roots"
-version = "1.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c1c8e20c8a38fc7d65abfe74eb7280e4aa667e8eec8bc84996d2874810748d9"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5147,6 +5115,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "base64ct",
  "cc",
  "clap",
  "clap_builder",
@@ -5155,7 +5124,9 @@ dependencies = [
  "crossbeam-utils",
  "crypto-common",
  "digest",
+ "displaydoc",
  "fnv",
+ "form_urlencoded",
  "futures",
  "futures-channel",
  "futures-core",
@@ -5165,19 +5136,26 @@ dependencies = [
  "futures-util",
  "getrandom 0.2.17",
  "hashbrown 0.17.1",
+ "hyper",
+ "hyper-util",
  "indexmap",
  "lazy_static",
  "log",
  "memchr",
  "mio",
+ "num-bigint",
+ "num-integer",
  "num-traits",
+ "pem-rfc7468",
  "percent-encoding",
  "pulley-interpreter",
- "rand 0.8.8",
- "rand_chacha 0.3.1",
+ "regex",
  "regex-automata",
- "reqwest 0.12.28",
+ "regex-syntax",
+ "reqwest",
+ "rustc-demangle",
  "rustls",
+ "rustls-webpki",
  "semver",
  "serde",
  "serde_core",

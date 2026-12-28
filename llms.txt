@@ -1,0 +1,13 @@
+# vane
+
+> <!-- gen-agents-md v1 managed: begin (regenerate with scripts/gen-agents-md.py) --> Generated 2026-12-09 from engineering-standards/estate.yml.
+
+- [Cargo.toml](Cargo.toml)
+- [PATTERN_ADOPTION.md](PATTERN_ADOPTION.md)
+- [README.md](README.md)
+- [SECURITY.md](SECURITY.md)
+- [THREAT-MODEL.md](THREAT-MODEL.md)
+- [vane-control](crates/vane-control/)
+- [src](crates/vane-kernel/src/)
+- [vane](crates/vane/)
+- [requirements.md](requirements.md)

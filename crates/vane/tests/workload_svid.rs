@@ -221,6 +221,9 @@ fn spawn_mtls_upstream(
         for c in client_cas {
             roots.add(c).expect("root");
         }
+        // Verifier build resolves the process crypto provider (reqwest
+        // 0.13 puts ring and aws-lc-rs both in the graph).
+        vane_tls::install_crypto_provider();
         let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
             .build()
             .expect("verifier");

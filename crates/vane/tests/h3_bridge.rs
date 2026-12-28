@@ -244,6 +244,9 @@ fn h3_bridge_mtls_client_cert() {
     for c in client_cas {
         cas_roots.add(c).expect("ca root");
     }
+    // Verifier build resolves the process crypto provider — install
+    // before it (reqwest 0.13 puts ring and aws-lc-rs both in the graph).
+    vane_tls::install_crypto_provider();
     let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(cas_roots))
         .build()
         .expect("verifier");
@@ -549,6 +552,9 @@ fn h3_bridge_rotates_upstream_material() {
     for c in ca2_der {
         cas_roots.add(c).expect("ca2 root");
     }
+    // Verifier build resolves the process crypto provider — install
+    // before it (reqwest 0.13 puts ring and aws-lc-rs both in the graph).
+    vane_tls::install_crypto_provider();
     let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(cas_roots))
         .build()
         .expect("verifier");
