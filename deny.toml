@@ -35,7 +35,13 @@ yanked = "deny"
 # build graph. Tracked in SECURITY.md's advisory register — remove this
 # entry if `rsa` ever becomes a normal dependency.
 #
-# RUSTSEC-2026-0391/0395/0398/0403 (zstd streaming-decompression soundness
+# RUSTSEC-2026-0441 (pin-utils unmaintained, no patched release): pulled
+# in transitively by futures-util's shared-arc helpers; it is a ~40-line
+# stable crate whose patterns are subsumed by std `pin!`. No upstream fix
+# exists and no functional replacement is available at the futures-util
+# pin — ignore until futures-util drops the dependency.
+#
+# RUSTSEC-2026-0391/0398/0403 (zstd streaming-decompression soundness
 # and data-leak edges): the fixes are zstd-safe >=8.2.0 / zstd >=0.14.3 —
 # a MAJOR bump that wasmtime 48 pins away (wasmtime-internal-cache =
 # zstd 0.13.3 / zstd-safe 7.3.0 exactly). The affected paths are module-
@@ -45,9 +51,9 @@ yanked = "deny"
 ignore = [
     "RUSTSEC-2023-0071",
     "RUSTSEC-2026-0391",
-    "RUSTSEC-2026-0395",
     "RUSTSEC-2026-0398",
     "RUSTSEC-2026-0403",
+    "RUSTSEC-2026-0441",
 ]
 
 [sources]
