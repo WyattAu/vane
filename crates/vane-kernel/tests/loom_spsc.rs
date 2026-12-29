@@ -23,8 +23,11 @@ mod tests {
             let consumer = std::sync::Arc::clone(&ring);
 
             let p = std::thread::spawn(move || {
-                producer.try_push(1);
-                producer.try_push(2);
+                // Prefix semantics: pops may precede pushes, so a push can
+                // legally land on a full ring — the value comes back and is
+                // dropped. The model asserts only on what the consumer saw.
+                let _ = producer.try_push(1);
+                let _ = producer.try_push(2);
             });
             let c = std::thread::spawn(move || {
                 let first = consumer.try_pop();

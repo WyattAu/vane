@@ -1482,10 +1482,10 @@ force_mio = true
         let mut roots = rustls::RootCertStore::empty();
         roots.add(der).expect("root");
         // reqwest 0.13 puts both ring and aws-lc-rs in the feature graph — pin the
-    // process default so rustls can't hit provider ambiguity (same as
-    // full_stack_inproc.rs).
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut client_cfg = rustls::ClientConfig::builder()
+        // process default so rustls can't hit provider ambiguity (same as
+        // full_stack_inproc.rs).
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut client_cfg = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();
         client_cfg.alpn_protocols = vec![b"h2".to_vec()];

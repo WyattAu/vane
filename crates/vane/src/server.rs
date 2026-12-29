@@ -1173,7 +1173,7 @@ pub async fn run(opts: RunOptions) -> i32 {
     // in_progress for 10+ hours (and, in hindsight, every coverage-job
     // hang since Sep 26).
     let shutdown_after = opts.shutdown_after;
-    let mut shutdown = Box::pin(wait_for_signal());
+    let mut shutdown = std::pin::pin!(wait_for_signal());
     let ext_fut = async {
         if let Some(rx) = ext.as_mut() {
             let _ = rx.as_mut().await;
