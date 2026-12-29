@@ -493,8 +493,15 @@ impl WorkerState {
         if !self.valid(slot, generation) || max == 0 {
             return false;
         }
-        // io_uring-only: the mio backend degrades to the copied relay.
-        if self.engine.kind() != "io_uring" {
+        // The pump is driven entirely by `watch` readiness (POLLIN on
+        // the upstream, POLLOUT on the downstream). Per the engine-core
+        // contract, completion engines accept `watch` as a silent
+        // no-op — arming the pump there leaves it permanently
+        // un-triggered while `body_splice_active()` keeps upstream
+        // reads parked: the relay stalls after the first buffered
+        // read (the 4030-of-65536 shape). Engines without watch
+        // completions degrade to the copied relay.
+        if !self.engine.watch_supported() {
             return false;
         }
         let Some(s) = self.slab.get_mut(slot) else {
@@ -1063,7 +1070,43 @@ impl WorkerState {
         let _ = self.engine.read(token, fd, rs);
     }
 
-    fn continue_downstream_write(&mut self, slot: u32, generation: u16, h: &mut dyn Handler) {
+    fn continue_downstream_write(
+        &mut self,
+        slot: u32,
+        generation: u16,
+        wrote: u32,
+        h: &mut dyn Handler,
+    ) {
+        // Partial write completion: the kernel accepted fewer bytes
+        // than the queued slot holds (slow reader, full send buffer).
+        // The slot is still owned by the queue — resubmit the
+        // remainder instead of releasing it; popping on any Ok(n>0)
+        // silently drops `len - off - wrote` bytes (truncated bodies
+        // under backpressure). A zero-byte completion resubmits
+        // unchanged: for a socket write of nonzero length it carries
+        // no progress and no error, and the session deadline bounds a
+        // pathological repeat.
+        let resub = {
+            let Some(s) = self.slab.get_mut(slot) else {
+                return;
+            };
+            match s.wq.front_mut() {
+                Some((ws, len, off)) if wrote < *len - *off => {
+                    *off += wrote;
+                    Some((*ws, *len, *off))
+                }
+                _ => None,
+            }
+        };
+        if let Some((ws, len, off)) = resub {
+            let Some(s) = self.slab.get_mut(slot) else {
+                return;
+            };
+            let fd = s.downstream.fd();
+            let token = Token::new(Op::DownstreamWrite, slot, generation, 0);
+            let _ = self.engine.write(token, fd, ws, len as usize, off as usize);
+            return; // slot stays queued; write_inflight stays set
+        }
         let next = {
             let Some(s) = self.slab.get_mut(slot) else {
                 return;
@@ -1198,7 +1241,40 @@ impl WorkerState {
         }
     }
 
-    fn continue_upstream_write(&mut self, slot: u32, generation: u16, h: &mut dyn Handler) {
+    fn continue_upstream_write(
+        &mut self,
+        slot: u32,
+        generation: u16,
+        wrote: u32,
+        h: &mut dyn Handler,
+    ) {
+        // Mirror of the downstream partial-write resubmission: an
+        // Ok(n) with n < the queued slot's remaining bytes keeps the
+        // slot queued and resubmits the tail instead of dropping it.
+        let resub = {
+            let Some(s) = self.slab.get_mut(slot) else {
+                return;
+            };
+            match s.uwq.front_mut() {
+                Some((ws, len, off)) if wrote < *len - *off => {
+                    *off += wrote;
+                    Some((*ws, *len, *off))
+                }
+                _ => None,
+            }
+        };
+        if let Some((ws, len, off)) = resub {
+            let Some(s) = self.slab.get_mut(slot) else {
+                return;
+            };
+            let Some(up) = &s.upstream else {
+                return;
+            };
+            let fd = up.fd();
+            let token = Token::new(Op::UpstreamWrite, slot, generation, 0);
+            let _ = self.engine.write(token, fd, ws, len as usize, off as usize);
+            return; // slot stays queued; upstream_write_inflight stays set
+        }
         let next = {
             let Some(s) = self.slab.get_mut(slot) else {
                 return;
@@ -1352,8 +1428,7 @@ impl WorkerState {
                 }
             }
             Op::DownstreamWrite => match cqe.result {
-                Ok(n) if n > 0 => self.continue_downstream_write(slot, generation, h),
-                Ok(_) => {}
+                Ok(n) => self.continue_downstream_write(slot, generation, n, h),
                 Err(e) => {
                     let mut io = self.io_for(slot, generation);
                     h.on_downstream_error(&mut io, e);
@@ -1547,8 +1622,7 @@ impl WorkerState {
         h: &mut dyn Handler,
     ) {
         match cqe.result {
-            Ok(n) if n > 0 => self.continue_upstream_write(slot, generation, h),
-            Ok(_) => {}
+            Ok(n) => self.continue_upstream_write(slot, generation, n, h),
             Err(e) => {
                 let mut io = self.io_for(slot, generation);
                 h.on_upstream_error(&mut io, e);
@@ -1877,11 +1951,95 @@ mod body_splice_worker_tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
     use std::os::fd::IntoRawFd;
+    use std::path::Path;
+
+    use crate::engine::{Cqe, Poll};
+
+    /// Delegates to a real engine but reports `watch_supported()`.
+    /// The production gate bounces `start_body_splice` on engines
+    /// whose `watch` is a silent no-op (the engine-core contract for
+    /// completion engines). These tests hand-drive the pump, so no
+    /// real readiness is needed — the override just keeps the pump
+    /// mechanics unit-testable while the shipped engines cannot
+    /// deliver watch completions.
+    struct WatchCapableEngine {
+        inner: Box<dyn Engine>,
+    }
+
+    impl Engine for WatchCapableEngine {
+        fn kind(&self) -> &'static str {
+            self.inner.kind()
+        }
+
+        fn add_listener(&mut self, fd: RawFd, token: Token) -> io::Result<()> {
+            self.inner.add_listener(fd, token)
+        }
+
+        fn add_stream(&mut self, fd: RawFd, token: Token) -> io::Result<()> {
+            self.inner.add_stream(fd, token)
+        }
+
+        fn read(&mut self, token: Token, fd: RawFd, slot: u32) -> io::Result<Poll> {
+            self.inner.read(token, fd, slot)
+        }
+
+        fn write(
+            &mut self,
+            token: Token,
+            fd: RawFd,
+            slot: u32,
+            len: usize,
+            offset: usize,
+        ) -> io::Result<Poll> {
+            self.inner.write(token, fd, slot, len, offset)
+        }
+
+        fn connect(&mut self, token: Token, addr: SocketAddr) -> io::Result<(RawFd, Poll)> {
+            self.inner.connect(token, addr)
+        }
+
+        fn watch(&mut self, fd: RawFd, token: Token, events: u32) -> io::Result<()> {
+            self.inner.watch(fd, token, events)
+        }
+
+        fn unwatch(&mut self, fd: RawFd, token: Token) -> io::Result<()> {
+            self.inner.unwatch(fd, token)
+        }
+
+        fn connect_unix(&mut self, token: Token, path: &Path) -> io::Result<(RawFd, Poll)> {
+            self.inner.connect_unix(token, path)
+        }
+
+        fn accept(&mut self, lfd: RawFd, ltoken: Token) -> io::Result<Option<(RawFd, SocketAddr)>> {
+            self.inner.accept(lfd, ltoken)
+        }
+
+        fn splice_pump(&mut self, a: Token, afd: i32, b: Token, bfd: i32) -> io::Result<()> {
+            self.inner.splice_pump(a, afd, b, bfd)
+        }
+
+        fn watch_supported(&self) -> bool {
+            true
+        }
+
+        fn remove(&mut self, fd: RawFd) {
+            self.inner.remove(fd);
+        }
+
+        fn poll(&mut self, timeout: Option<Duration>, out: &mut Vec<Cqe>) -> io::Result<()> {
+            self.inner.poll(timeout, out)
+        }
+
+        fn take_accepted(&mut self, fd: RawFd) -> Option<SocketAddr> {
+            self.inner.take_accepted(fd)
+        }
+    }
 
     fn test_worker() -> WorkerState {
         let pool = BufferPool::new(8, 16384).expect("pool");
         let engine =
             crate::engine::create_uring_engine(64, &pool, false).expect("io_uring available");
+        let engine = Box::new(WatchCapableEngine { inner: engine });
         let registry = Arc::new(Registry::new());
         let connections = registry.register(
             "vane_test_connections",

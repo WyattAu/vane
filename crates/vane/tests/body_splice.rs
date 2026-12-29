@@ -235,6 +235,38 @@ fn spliced_body_is_exact_and_keepalive_survives() {
     }
 }
 
+/// REGRESSION (engine-unification, 4030-of-65536 shape): the first
+/// upstream ReadFixed fills the 4096-byte pool buffer exactly — a
+/// 66-byte head rides with 4030 body bytes, the handler parks a
+/// body splice for the remaining 61506, and the old code armed a
+/// watch-driven pump on an engine whose `watch` is a silent no-op
+/// (engine-core contract for completion engines) while
+/// `body_splice_active()` kept upstream re-arms parked. The relay
+/// stalled forever with 4030 bytes delivered, FIONREAD=0. The
+/// engine must fall back to the copied relay and complete the
+/// body, and the keep-alive session must survive.
+#[test]
+fn splice_shape_first_read_boundary_relay_completes() {
+    let payload = body(65536);
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+        payload.len()
+    );
+    let backend = cl_backend(head, payload.clone());
+    let listener = free_addr();
+    let config = config(listener, backend, "");
+    spawn_proxy(&config, listener);
+
+    let mut s = TcpStream::connect(listener).expect("connect proxy");
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    for i in 0..2 {
+        let (status, got) = request(&mut s, &format!("/bound{i}"));
+        assert_eq!(status, 200);
+        assert_eq!(got.len(), payload.len(), "request {i}: length wrong");
+        assert_eq!(got, payload, "request {i}: body short at the read boundary");
+    }
+}
+
 /// The mio backend has no body splice: the request must still work
 /// through the copied relay (graceful degradation).
 #[test]

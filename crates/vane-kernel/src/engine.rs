@@ -116,6 +116,19 @@ pub trait Engine {
     /// Submission failure.
     fn splice_pump(&mut self, a: Token, afd: i32, b: Token, bfd: i32) -> io::Result<()>;
 
+    /// Whether `watch` produces completion events on this backend.
+    ///
+    /// The engine-core contract lets completion engines accept
+    /// `watch` as a silent no-op. A state machine that DEPENDS on
+    /// watch completions (the kernel body-splice pump) must gate on
+    /// this and fall back to the copied relay; arming a
+    /// watch-dependent pump on an engine where this is `false`
+    /// leaves the pump permanently un-triggered and deadlocks the
+    /// session (relay stalls after the first buffered read).
+    fn watch_supported(&self) -> bool {
+        false
+    }
+
     /// Removes a descriptor's tracked state.
     fn remove(&mut self, fd: std::os::fd::RawFd);
 
