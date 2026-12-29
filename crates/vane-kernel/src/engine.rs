@@ -149,6 +149,10 @@ fn kit(token: Token) -> KitToken {
 /// Adapts an estate-substrate engine to vane's token vocabulary.
 struct KitAdapter {
     inner: Box<dyn KitEngine>,
+    /// Capability captured from the concrete backend at construction
+    /// (0.2.9 ships real multishot-poll watch; 0.2.7 accepted it as a
+    /// silent no-op, see start_body_splice's fallback gate).
+    supports_watch: bool,
 }
 
 impl Engine for KitAdapter {
@@ -193,6 +197,10 @@ impl Engine for KitAdapter {
 
     fn unwatch(&mut self, fd: std::os::fd::RawFd, token: Token) -> io::Result<()> {
         self.inner.unwatch(fd, kit(token))
+    }
+
+    fn watch_supported(&self) -> bool {
+        self.supports_watch
     }
 
     fn connect_unix(
@@ -247,8 +255,10 @@ pub fn create_uring_engine(
     sqpoll: bool,
 ) -> io::Result<Box<dyn Engine>> {
     let engine = uring_kit::UringEngine::new(entries, Some(buffers), sqpoll)?;
+    let supports_watch = engine.watch_supported();
     Ok(Box::new(KitAdapter {
         inner: Box::new(engine),
+        supports_watch,
     }))
 }
 
@@ -258,8 +268,10 @@ pub fn create_uring_engine(
 /// Poll creation failure.
 pub fn create_mio_engine(buffers: &BufferPool) -> io::Result<Box<dyn Engine>> {
     let engine = uring_kit::mio_engine::MioEngine::new(buffers)?;
+    let supports_watch = engine.watch_supported();
     Ok(Box::new(KitAdapter {
         inner: Box::new(engine),
+        supports_watch,
     }))
 }
 

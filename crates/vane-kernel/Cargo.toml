@@ -33,7 +33,7 @@ path = "src/lib.rs"
 
 [dependencies]
 # The estate substrate (engine contract, uring + mio backends).
-uring-kit = { version = "0.2.7", features = ["mio"] }
+uring-kit = { version = "0.2.10", features = ["mio"] }
 io-uring = { workspace = true, optional = true }
 mio = { workspace = true }
 socket2 = { workspace = true }
