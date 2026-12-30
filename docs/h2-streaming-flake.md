@@ -279,3 +279,48 @@ The POST-through-h2up 504 decomposed into two independent pieces:
 `post_body_round_trips_through_h2_framing` is now a full regression
 test (ungated): 4.8 KiB POST, byte-exact echo through the engine's h2
 framing.
+
+## h2up trailers 502 under concurrent load: RETIRED (2026-12-30, issue #5)
+
+`upstream_trailers_relay_to_an_h2_client` failed ~1-in-10 full-suite
+runs with a 502 and passed every isolated run. This section records
+the autopsy that separates it from the port races this file actually
+had.
+
+### What the flake was NOT
+
+The file historically spawned engines in-process (leaked tokio
+runtimes + listeners; the suite-sequence wedge above) and its async
+test skipped the serial lock, so three engines raced SO_REUSEPORT
+listener ports and could silently share one. Both are fixed
+(subprocess spawning via `SubprocessServer`/kill-on-drop;
+per-checkout `lock_serial` on all three tests; wait_bound 4s → 12s).
+The 502 reproduced WITH all of that in place — it is a relay/kernel
+defect, not test environment.
+
+### Evidence (temporary relay instrumentation, reverted after)
+
+- mock: `handshake error after 72.7µs … connection closed before
+  reading preface`, twice (source ports 60708/60716 = two dials);
+  the engine closes each dial microseconds after accept, before the
+  h2 preface.
+- relay: **no `on_upstream_connected` for the mock dial ever fires**;
+  no `on_upstream_eof` h2up branch, no "head reparse failed" — the
+  request is failed without being sent.
+- client: one clean 502 (`upstream unreachable`) on a healthy ingress.
+
+### Inferred sequence
+
+Stale/foreign EOF-on-upstream event attributed to the fresh dial →
+`on_upstream_eof` with `h2up=None`, request unsent → "upstream closed
+pre-request; retrying" → `failover` → `discard_upstream` (mock EOF #1)
+→ single backend re-picked → dial #2 → same → attempts exhausted →
+502. Event-delivery timing in the kernel worker explains the load
+dependence. Full write-up + fix notes: issue #5.
+
+### Disposition
+
+Test retired (`#[ignore]`, reason names this section) until the relay
+fix lands. The mock-side diagnostics (handshake-error/session-up
+eprintlns, per-test port echo, inherited engine stderr) are kept in
+the test file — they are what made this autopsy possible.
