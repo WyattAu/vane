@@ -805,10 +805,6 @@ version = "0.6.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.pin-project-lite]]
-version = "0.2.17"
-criteria = "safe-to-deploy"
-
-[[exemptions.pin-project-lite]]
 version = "0.2.19"
 criteria = "safe-to-deploy"
 
@@ -944,10 +940,6 @@ criteria = "safe-to-deploy"
 version = "1.13.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.regex]]
-version = "1.13.1"
-criteria = "safe-to-run"
-
 [[exemptions.regex-automata]]
 version = "0.4.18"
 criteria = "safe-to-deploy"
@@ -1053,15 +1045,7 @@ version = "2.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde]]
-version = "1.0.229"
-criteria = "safe-to-deploy"
-
-[[exemptions.serde]]
 version = "1.0.230"
-criteria = "safe-to-deploy"
-
-[[exemptions.serde_core]]
-version = "1.0.229"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_core]]
@@ -1069,15 +1053,7 @@ version = "1.0.230"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_derive]]
-version = "1.0.229"
-criteria = "safe-to-deploy"
-
-[[exemptions.serde_derive]]
 version = "1.0.230"
-criteria = "safe-to-deploy"
-
-[[exemptions.serde_json]]
-version = "1.0.151"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde_json]]
@@ -1327,10 +1303,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.untrusted]]
 version = "0.9.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.url]]
-version = "2.5.8"
 criteria = "safe-to-deploy"
 
 [[exemptions.url]]
