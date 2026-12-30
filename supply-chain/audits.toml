@@ -1,4 +1,17 @@
 
 # cargo-vet audits file
 
-[audits]
+[[audits.estate-engine-core]]
+who = "WyattAu estate (first-party crate)"
+criteria = "safe-to-deploy"
+version = "0.1.5"
+
+[[audits.hash-fast]]
+who = "WyattAu estate (first-party crate)"
+criteria = "safe-to-deploy"
+version = "0.1.0"
+
+[[audits.uring-kit]]
+who = "WyattAu estate (first-party crate)"
+criteria = "safe-to-deploy"
+version = "0.2.10"
