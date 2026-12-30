@@ -153,7 +153,10 @@ struct Session {
     /// CQE, and the inline path ALSO queues a deferred delivery —
     /// without this guard the callback runs up to three times, and the
     /// repeated `s.upstream = Some(StreamFd(fd))` closes the dial
-    /// socket out from under the live session.
+    /// socket out from under the live session. It is also the
+    /// event-ordering gate (issue #5): the upstream read is armed only
+    /// inside the delivery, so no upstream CQE can dispatch before the
+    /// handler has seen connected.
     upstream_connected_delivered: bool,
     downstream_eof: bool,
     upstream_eof: bool,
@@ -341,7 +344,8 @@ impl WorkerState {
                 }
                 s.uwq.push_back((ws, n as u32, 0));
                 s.upstream_write_inflight = true;
-                let token = Token::new(Op::UpstreamWrite, slot, generation, 0);
+                let epoch = u16::from(s.upstream_epoch);
+                let token = Token::new(Op::UpstreamWrite, slot, generation, epoch);
                 let _ = self.engine.write(token, fd, ws, n, 0);
                 return;
             }
@@ -379,7 +383,18 @@ impl WorkerState {
                 s.upstream_connected_delivered = false;
                 s.upstream = Some(StreamFd(fd));
                 if poll == crate::engine::Poll::Done(0) {
-                    self.do_upstream_connected(slot, generation);
+                    // Inline completion (UDS always; loopback TCP
+                    // sometimes): the handler is not reachable from
+                    // this call site (a handler callback dialed us), so
+                    // the connected delivery — AND WITH IT THE UPSTREAM
+                    // READ-ARM — is deferred to the next loop pass.
+                    // Arming the read here lets the peer's first bytes
+                    // complete as an UpstreamRead CQE that dispatches
+                    // BEFORE the connected event (CQEs dispatch before
+                    // the deferred queue in the loop): the handler sees
+                    // upstream data for a dial it was never told
+                    // connected — the h2up session treats it as an h1
+                    // response and 502s pre-preface (issue #5).
                     self.inline_connected.push((slot, generation));
                 }
                 true
@@ -408,7 +423,8 @@ impl WorkerState {
                 s.upstream_connected_delivered = false;
                 s.upstream = Some(StreamFd(fd));
                 if poll == crate::engine::Poll::Done(0) {
-                    self.do_upstream_connected(slot, generation);
+                    // Inline completion: defer the whole connected
+                    // delivery (see connect_upstream — issue #5).
                     self.inline_connected.push((slot, generation));
                 }
                 true
@@ -961,19 +977,28 @@ impl WorkerState {
 
     // ----- internal event handling (called with the handler split out) -------
 
-    fn do_upstream_connected(&mut self, slot: u32, generation: u16) {
+    /// Delivers the upstream-connected transition: arms the upstream
+    /// read and returns whether THIS call performed the delivery.
+    ///
+    /// SAFETY (event ordering, issue #5): this must be the only place a
+    /// read is armed on a fresh dial, and every caller must invoke the
+    /// handler's `on_upstream_connected` iff this returns true. Arming
+    /// before delivery (or delivering twice) lets upstream CQEs reach
+    /// the handler around the connected event, where the h2up session
+    /// misreads the peer's h2 preface bytes as an h1 response.
+    fn do_upstream_connected(&mut self, slot: u32, generation: u16) -> bool {
         {
             let Some(s) = self.slab.get_mut(slot) else {
-                return;
+                return false;
             };
-            // Idempotence gate: a connect that completed inline gets
-            // its callback from BOTH the inline path and the CQE (and
-            // the deferred queue). Without this, `s.upstream` is
-            // re-assigned, dropping the first StreamFd — closing the
-            // live dial socket out from under the session.
-            #[cfg(feature = "body-splice")]
+            // Idempotence gate: a connect can complete inline AND post
+            // its CQE (io_uring), and the inline path also queues a
+            // deferred delivery. Without this gate the callback runs up
+            // to three times, and the repeated
+            // `s.upstream = Some(StreamFd(fd))` closes the live dial
+            // socket out from under the session.
             if s.upstream_connected_delivered {
-                return;
+                return false;
             }
             s.upstream_connected_delivered = true;
             if s.urslot.is_none() && !s.splice {
@@ -998,6 +1023,7 @@ impl WorkerState {
         if needs_kick {
             self.kick_pending_upstream(slot, generation);
         }
+        true
     }
 
     fn arm_downstream_read(&mut self, slot: u32, generation: u16) {
@@ -1236,7 +1262,8 @@ impl WorkerState {
             };
             let Some(up) = &s.upstream else { return };
             let fd = up.fd();
-            let token = Token::new(Op::UpstreamWrite, slot, generation, 0);
+            let epoch = u16::from(s.upstream_epoch);
+            let token = Token::new(Op::UpstreamWrite, slot, generation, epoch);
             let _ = self.engine.write(token, fd, ws, len as usize, off as usize);
         }
     }
@@ -1271,7 +1298,8 @@ impl WorkerState {
                 return;
             };
             let fd = up.fd();
-            let token = Token::new(Op::UpstreamWrite, slot, generation, 0);
+            let epoch = u16::from(s.upstream_epoch);
+            let token = Token::new(Op::UpstreamWrite, slot, generation, epoch);
             let _ = self.engine.write(token, fd, ws, len as usize, off as usize);
             return; // slot stays queued; upstream_write_inflight stays set
         }
@@ -1309,7 +1337,8 @@ impl WorkerState {
             };
             let Some(up) = &s.upstream else { return };
             let fd = up.fd();
-            let token = Token::new(Op::UpstreamWrite, slot, generation, 0);
+            let epoch = u16::from(s.upstream_epoch);
+            let token = Token::new(Op::UpstreamWrite, slot, generation, epoch);
             let _ = self.engine.write(token, fd, ws, len as usize, off as usize);
         } else {
             // Queue fully drained: resume client reads that were paused
@@ -1353,9 +1382,13 @@ impl WorkerState {
             Op::Accept => {}
             Op::Connect => match cqe.result {
                 Ok(_) => {
-                    self.do_upstream_connected(slot, generation);
-                    let mut io = self.io_for(slot, generation);
-                    h.on_upstream_connected(&mut io);
+                    // Gate the handler on the delivery: an inline
+                    // (submission-time Done) connect ALSO posts its CQE
+                    // on some backends — the callback must run once.
+                    if self.do_upstream_connected(slot, generation) {
+                        let mut io = self.io_for(slot, generation);
+                        h.on_upstream_connected(&mut io);
+                    }
                 }
                 Err(e) => {
                     let mut io = self.io_for(slot, generation);
@@ -1516,7 +1549,8 @@ impl WorkerState {
                     let fd = up.fd();
                     s.uwq.push_back((rs, n, 0));
                     s.upstream_write_inflight = true;
-                    let token = Token::new(Op::UpstreamWrite, slot, generation, 0);
+                    let epoch = u16::from(s.upstream_epoch);
+                    let token = Token::new(Op::UpstreamWrite, slot, generation, epoch);
                     let _ = self.engine.write(token, fd, rs, n as usize, 0);
                 } else {
                     let fd = s.downstream.fd();
@@ -1833,9 +1867,19 @@ impl WorkerInner {
                         continue;
                     }
                     let WorkerInner { state, handler } = &mut self;
-                    state.do_upstream_connected(slot, generation);
-                    let mut io = state.io_for(slot, generation);
-                    handler.on_upstream_connected(&mut io);
+                    // The deferred delivery is the ONLY thing an inline
+                    // connect queues — the read-arm happens inside
+                    // do_upstream_connected, i.e. at the same instant as
+                    // the handler callback, never before it (issue #5:
+                    // an earlier arm let the peer's first bytes dispatch
+                    // as an UpstreamRead CQE before connected ran).
+                    // Handler gated on the delivery: an inline connect
+                    // that ALSO posts a CQE (io_uring) delivers here or
+                    // via the CQE, never both.
+                    if state.do_upstream_connected(slot, generation) {
+                        let mut io = state.io_for(slot, generation);
+                        handler.on_upstream_connected(&mut io);
+                    }
                 }
             }
             let now = Instant::now();
@@ -2265,5 +2309,390 @@ mod body_splice_worker_tests {
             libc::close(down_leg);
             libc::close(reader);
         }
+    }
+}
+
+/// Regression tests for the upstream connect→connected→first-read
+/// ordering (issue #5, docs/h2-streaming-flake.md): an inline-completed
+/// dial (UDS always, loopback TCP sometimes) must defer the WHOLE
+/// connected delivery — handler callback AND the upstream read-arm —
+/// to one delivery point. Arming the read at dial time let the peer's
+/// first bytes complete as an UpstreamRead CQE that dispatched BEFORE
+/// the deferred connected event (engine CQEs dispatch before the
+/// deferred queue in the loop pass); the h2up handler then parsed the
+/// peer's h2 SETTINGS frame as an h1 response and 502'd the request
+/// before the preface ever went out. The companion fix carries the
+/// upstream epoch in every UpstreamWrite token aux: the dispatch-side
+/// epoch guard silently dropped write completions carrying aux=0 once
+/// a failover had bumped the epoch, sticking `upstream_write_inflight`
+/// and stalling every write after a re-dial.
+#[cfg(test)]
+mod upstream_connect_order_tests {
+    use super::*;
+    use crate::engine::{Cqe, Poll};
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::net::UnixListener;
+
+    fn mio_test_worker() -> WorkerState {
+        let pool = BufferPool::new(8, 16384).expect("pool");
+        let engine = crate::engine::create_mio_engine(&pool).expect("mio engine");
+        let registry = Arc::new(Registry::new());
+        let connections = registry.register(
+            "vane_test_connections",
+            vane_observe::metrics::MetricKind::Gauge,
+        );
+        WorkerState {
+            ctx: WorkerCtx {
+                id: 0,
+                registry,
+                events: Arc::new(EventRing::new()),
+                config: WorkerConfig::default(),
+                connections,
+            },
+            engine,
+            pool,
+            data_pool: Vec::new(),
+            slab: SessionSlab::new(64).expect("slab"),
+            listeners: Vec::new(),
+            timers: BinaryHeap::new(),
+            draining: false,
+            drain_deadline: None,
+            mode: Mode::Http,
+            inline_connected: Vec::new(),
+        }
+    }
+
+    fn add_dial_target_session(w: &mut WorkerState) -> (u32, u16) {
+        let session = Session {
+            #[cfg(feature = "body-splice")]
+            body_splice: None,
+            #[cfg(feature = "body-splice")]
+            body_splice_pending: None,
+            downstream: StreamFd(-1),
+            peer: "127.0.0.1:9".parse().expect("peer"),
+            upstream: None,
+            rslot: None,
+            wq: Default::default(),
+            urslot: None,
+            uwq: Default::default(),
+            pending_down: Vec::new(),
+            pending_up: Vec::new(),
+            read_inflight: false,
+            upstream_read_inflight: false,
+            write_inflight: false,
+            upstream_write_inflight: false,
+            connect_inflight: false,
+            upstream_epoch: 0,
+            request_sent: false,
+            upstream_connected_delivered: false,
+            downstream_eof: false,
+            upstream_eof: false,
+            fin_queued: false,
+            splice: false,
+            deadline: None,
+        };
+        w.slab.insert(session).expect("slab room")
+    }
+
+    /// A UDS listener whose connects complete INLINE: the exact shape
+    /// that triggered the race on the loopback TCP dial in issue #5,
+    /// now deterministic.
+    fn uds_listener() -> (std::path::PathBuf, UnixListener) {
+        let path = std::env::temp_dir().join(format!(
+            "vane-dd1-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("bind uds");
+        (path, listener)
+    }
+
+    #[test]
+    fn inline_connect_defers_the_read_arm_until_delivery() {
+        let mut w = mio_test_worker();
+        let (path, _listener) = uds_listener();
+        let (slot, generation) = add_dial_target_session(&mut w);
+
+        assert!(
+            w.connect_upstream_unix(slot, generation, path.clone()),
+            "uds dial succeeds"
+        );
+        {
+            let s = w.slab.get(slot).expect("session alive");
+            // THE ORDERING CONTRACT: a pre-delivery dial arms NOTHING.
+            // The old code armed the upstream read right here — its CQE
+            // could then dispatch before the deferred connected event
+            // and feed the handler upstream bytes for an un-connected
+            // dial (issue #5's 502-without-send).
+            assert!(
+                s.urslot.is_none() && !s.upstream_read_inflight,
+                "no upstream read may be armed before the connected delivery"
+            );
+            assert!(
+                !s.upstream_connected_delivered,
+                "connected not yet delivered at dial time"
+            );
+        }
+        assert_eq!(
+            w.inline_connected.len(),
+            1,
+            "the inline connect queued exactly one deferred delivery"
+        );
+
+        // The deferred pass performs the whole delivery: gate, read-arm,
+        // handler handoff — in that order.
+        assert!(
+            w.do_upstream_connected(slot, generation),
+            "first delivery wins"
+        );
+        {
+            let s = w.slab.get(slot).expect("session alive");
+            assert!(
+                s.upstream_connected_delivered,
+                "delivered flag set by the delivery"
+            );
+            assert!(
+                s.urslot.is_some() && s.upstream_read_inflight,
+                "the read arms AT delivery, not before"
+            );
+        }
+        assert!(
+            !w.do_upstream_connected(slot, generation),
+            "the gate rejects a second delivery (io_uring inline+CQE)"
+        );
+        drop(_listener); // owned fd: Drop closes, no manual close
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Records handler callbacks for the delivery-gate assertions.
+    struct ConnectCountingStub {
+        connected: usize,
+    }
+
+    impl Handler for ConnectCountingStub {
+        fn on_downstream_data(&mut self, _io: &mut SessionIo<'_>, _data: &[u8]) {}
+        fn on_upstream_connected(&mut self, _io: &mut SessionIo<'_>) {
+            self.connected += 1;
+        }
+        fn on_upstream_data(&mut self, _io: &mut SessionIo<'_>, _data: &[u8]) {}
+        fn on_downstream_eof(&mut self, _io: &mut SessionIo<'_>) {}
+        fn on_upstream_eof(&mut self, _io: &mut SessionIo<'_>) {}
+        fn on_upstream_error(&mut self, _io: &mut SessionIo<'_>, _err: io::Error) {}
+    }
+
+    #[test]
+    fn connect_cqe_after_an_inline_delivery_runs_the_handler_once() {
+        let mut w = mio_test_worker();
+        let (path, _listener) = uds_listener();
+        let (slot, generation) = add_dial_target_session(&mut w);
+        assert!(w.connect_upstream_unix(slot, generation, path.clone()));
+
+        // The backend also posts a Connect CQE for the inline connect
+        // (io_uring does). Whichever delivery site runs first — the CQE
+        // dispatcher or the deferred queue — the handler runs ONCE.
+        let mut h = ConnectCountingStub { connected: 0 };
+        w.dispatch_cqe(
+            Cqe {
+                token: Token::new(Op::Connect, slot, generation, 0),
+                result: Ok(0),
+            },
+            &mut h,
+        );
+        assert_eq!(h.connected, 1, "first delivery reaches the handler");
+        // A duplicate CQE (replayed batch) is swallowed by the gate.
+        w.dispatch_cqe(
+            Cqe {
+                token: Token::new(Op::Connect, slot, generation, 0),
+                result: Ok(0),
+            },
+            &mut h,
+        );
+        assert_eq!(h.connected, 1, "duplicate CQE does not re-deliver");
+        // And the deferred queue's delivery for the same inline connect
+        // is likewise gated: it would call the handler only if
+        // do_upstream_connected returned true.
+        assert!(
+            !w.do_upstream_connected(slot, generation),
+            "deferred delivery after the CQE delivery is gated off"
+        );
+        drop(_listener); // owned fd: Drop closes, no manual close
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The write-side half: after a failover bumped the epoch, every
+    /// submitted UpstreamWrite token must carry the CURRENT epoch — the
+    /// dispatch guard drops completions whose aux does not match, and a
+    /// dropped write completion permanently sticks
+    /// `upstream_write_inflight` (every post-failover write stalled).
+    #[test]
+    fn upstream_write_tokens_carry_the_current_epoch() {
+        // Records the aux of every submitted write token; delegates
+        // everything else to a real mio engine.
+        struct WriteTokenRecordingEngine {
+            inner: Box<dyn Engine>,
+            write_auxes: std::sync::mpsc::Sender<u16>,
+        }
+        impl Engine for WriteTokenRecordingEngine {
+            fn kind(&self) -> &'static str {
+                self.inner.kind()
+            }
+            fn add_listener(&mut self, fd: RawFd, token: Token) -> io::Result<()> {
+                self.inner.add_listener(fd, token)
+            }
+            fn add_stream(&mut self, fd: RawFd, token: Token) -> io::Result<()> {
+                self.inner.add_stream(fd, token)
+            }
+            fn read(&mut self, token: Token, fd: RawFd, slot: u32) -> io::Result<Poll> {
+                self.inner.read(token, fd, slot)
+            }
+            fn write(
+                &mut self,
+                token: Token,
+                fd: RawFd,
+                slot: u32,
+                len: usize,
+                offset: usize,
+            ) -> io::Result<Poll> {
+                let _ = self.write_auxes.send(token.aux());
+                self.inner.write(token, fd, slot, len, offset)
+            }
+            fn connect(&mut self, token: Token, addr: SocketAddr) -> io::Result<(RawFd, Poll)> {
+                self.inner.connect(token, addr)
+            }
+            fn watch(&mut self, fd: RawFd, token: Token, events: u32) -> io::Result<()> {
+                self.inner.watch(fd, token, events)
+            }
+            fn unwatch(&mut self, fd: RawFd, token: Token) -> io::Result<()> {
+                self.inner.unwatch(fd, token)
+            }
+            fn connect_unix(
+                &mut self,
+                token: Token,
+                path: &std::path::Path,
+            ) -> io::Result<(RawFd, Poll)> {
+                self.inner.connect_unix(token, path)
+            }
+            fn accept(
+                &mut self,
+                lfd: RawFd,
+                ltoken: Token,
+            ) -> io::Result<Option<(RawFd, SocketAddr)>> {
+                self.inner.accept(lfd, ltoken)
+            }
+            fn splice_pump(&mut self, a: Token, afd: i32, b: Token, bfd: i32) -> io::Result<()> {
+                self.inner.splice_pump(a, afd, b, bfd)
+            }
+            fn remove(&mut self, fd: RawFd) {
+                self.inner.remove(fd);
+            }
+            fn poll(&mut self, timeout: Option<Duration>, out: &mut Vec<Cqe>) -> io::Result<()> {
+                self.inner.poll(timeout, out)
+            }
+            fn take_accepted(&mut self, fd: RawFd) -> Option<SocketAddr> {
+                self.inner.take_accepted(fd)
+            }
+        }
+
+        let (aux_tx, aux_rx) = std::sync::mpsc::channel();
+        let mut w = mio_test_worker();
+        w.engine = Box::new(WriteTokenRecordingEngine {
+            inner: w.engine,
+            write_auxes: aux_tx,
+        });
+
+        let (up_leg, resp_writer) = tcp_pair_for_tests();
+        let (down_leg, _reader) = tcp_pair_for_tests();
+        let (slot, generation) = add_session_for_tests(&mut w, up_leg, down_leg);
+
+        // Failover bookkeeping: bump the epoch like discard_upstream.
+        w.slab.get_mut(slot).expect("session").upstream_epoch = 1;
+        // One pending byte: the kick submits the queued write.
+        w.slab.get_mut(slot).expect("session").pending_up = b"x".to_vec();
+        w.kick_pending_upstream(slot, generation);
+
+        let submitted_aux = aux_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("write submitted");
+        let epoch = w.slab.get(slot).expect("session").upstream_epoch;
+        assert_eq!(
+            usize::from(submitted_aux),
+            usize::from(epoch),
+            "the submitted write token carries the CURRENT epoch \
+             (aux=0 tokens are dropped by the dispatch guard after a failover)"
+        );
+        // End-to-end: feeding the SUBMITTED token's completion back
+        // through dispatch clears the in-flight flag; a dropped (wrong
+        // epoch) completion would leave it stuck true forever.
+        let mut h = ConnectCountingStub { connected: 0 };
+        w.dispatch_cqe(
+            Cqe {
+                token: Token::new(Op::UpstreamWrite, slot, generation, submitted_aux),
+                result: Ok(1),
+            },
+            &mut h,
+        );
+        assert!(
+            w.slab.get(slot).is_some_and(|s| !s.upstream_write_inflight),
+            "the epoch-matched completion cleared upstream_write_inflight"
+        );
+        // SAFETY: cleanup of test-owned descriptors.
+        unsafe {
+            libc::close(resp_writer);
+            libc::close(up_leg);
+            libc::close(down_leg);
+        }
+    }
+
+    fn tcp_pair_for_tests() -> (RawFd, RawFd) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let client = std::net::TcpStream::connect(addr).expect("connect");
+        let (server, _) = listener.accept().expect("accept");
+        let sfd = std::os::fd::AsRawFd::as_raw_fd(&server);
+        // SAFETY: fcntl on an owned live descriptor.
+        unsafe {
+            let fl = libc::fcntl(sfd, libc::F_GETFL);
+            libc::fcntl(sfd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+        (
+            std::os::fd::IntoRawFd::into_raw_fd(server),
+            std::os::fd::IntoRawFd::into_raw_fd(client),
+        )
+    }
+
+    fn add_session_for_tests(w: &mut WorkerState, up: RawFd, down: RawFd) -> (u32, u16) {
+        let session = Session {
+            #[cfg(feature = "body-splice")]
+            body_splice: None,
+            #[cfg(feature = "body-splice")]
+            body_splice_pending: None,
+            downstream: StreamFd(down),
+            peer: "127.0.0.1:9".parse().expect("peer"),
+            upstream: Some(StreamFd(up)),
+            rslot: None,
+            wq: Default::default(),
+            urslot: None,
+            uwq: Default::default(),
+            pending_down: Vec::new(),
+            pending_up: Vec::new(),
+            read_inflight: false,
+            upstream_read_inflight: false,
+            write_inflight: false,
+            upstream_write_inflight: false,
+            connect_inflight: false,
+            upstream_epoch: 0,
+            request_sent: false,
+            upstream_connected_delivered: false,
+            downstream_eof: false,
+            upstream_eof: false,
+            fin_queued: false,
+            splice: false,
+            deadline: None,
+        };
+        w.slab.insert(session).expect("slab room")
     }
 }
