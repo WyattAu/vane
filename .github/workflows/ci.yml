@@ -92,6 +92,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Loom (SPSC ring)
         run: cargo test -p vane-kernel --features loom --test loom_spsc
+      - name: Loom (worker slot state machine)
+        run: cargo test -p vane-kernel --features loom --test loom_worker
       - name: Loom (event ring)
         run: cargo test -p vane-observe --features loom --test loom_ring
 
