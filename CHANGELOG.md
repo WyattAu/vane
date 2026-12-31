@@ -4,6 +4,31 @@ All notable changes to vane are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is
 semver.
 
+## vane-kernel 0.10.0: 2026-12-31
+
+Crate versions: `vane-kernel` 0.9.3 → **0.10.0** (the only crate
+changed; repo-internal versioning — vane-kernel is not published to
+crates.io). The major-version cut that records the engine
+consolidation's (PR #3) deliberate public-API removals; required for
+the semver gate (`cargo semver-checks --baseline-rev v0.15.0`),
+which flagged them as major breaks against 0.9.x (#6).
+
+### Removed
+
+The pre-unification public API, reachable as re-exports and module
+paths; deliberate removals, nothing restored:
+
+- **`Poll`** — was `vane_core::Poll`, `vane_core::engine::Poll`
+- **`spsc::channel` + `SpscRing`/`SpscSender`/`SpscReceiver`** —
+  was `vane_core::spsc::channel` and the `vane_core::{...}` /
+  `vane_core::spsc::{...}` re-exports
+- **`BufferPool`** — was `vane_core::BufferPool`,
+  `vane_core::buffer::BufferPool`
+- **`MioEngine`** — was `vane_core::engine::mio_engine::MioEngine`
+- **`UringEngine`** — was `vane_core::engine::uring::UringEngine`
+- **`engine::{mio_engine, uring}` modules** — was
+  `vane_core::engine::{mio_engine,uring}`
+
 ## [0.15.0]: 2026-10-21
 
 Crate versions: `vane-kernel` 0.8.0 → **0.9.0**, `vane-control`
