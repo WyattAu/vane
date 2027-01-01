@@ -630,6 +630,14 @@ impl WorkerState {
                 if err == libc::EAGAIN || err == libc::EWOULDBLOCK {
                     break;
                 }
+                // Hard error only: EAGAIN is the pump's normal rhythm,
+                // and a print here floods captured stderr under the
+                // live e2e path (vane_dbg + response_splice).
+                #[cfg(feature = "vane_dbg")]
+                eprintln!(
+                    "[bsplice] ingress splice errno={err} ({} {n})",
+                    io::Error::last_os_error()
+                );
                 if err == libc::EINTR {
                     continue;
                 }
@@ -2236,11 +2244,15 @@ mod body_splice_worker_tests {
             w.slab.get(slot).is_some_and(|s| s.body_splice.is_none()),
             "the splice state is consumed; the session survives"
         );
+        // Close ONLY the test-owned legs. up_leg/down_leg belong to the
+        // session's StreamFd (closed once by `w`'s drop just below):
+        // a close here double-closes them — the freed numbers recycle
+        // to CONCURRENT tests' sockets in-process, and the stale close
+        // murders a sibling's fresh descriptor mid-test (issue #7: the
+        // load-only EBADF/EAGAIN one-offs under parallel runs).
         // SAFETY: owned descriptors.
         unsafe {
             libc::close(resp_writer);
-            libc::close(up_leg);
-            libc::close(down_leg);
             libc::close(reader);
         }
     }
@@ -2264,11 +2276,13 @@ mod body_splice_worker_tests {
 
         assert!(h.spliced.is_none(), "no completion on truncation");
         assert!(w.slab.get(slot).is_none(), "the session was closed");
+        // Close ONLY the test-owned legs: close_session already closed
+        // up_leg/down_leg via StreamFd::drop — closing them again here
+        // is a stale close on recycled numbers (see the pump test; the
+        // issue #7 parallel-run one-offs).
         // SAFETY: owned descriptors.
         unsafe {
             libc::close(resp_writer);
-            libc::close(up_leg);
-            libc::close(down_leg);
             libc::close(reader);
         }
     }
@@ -2302,11 +2316,11 @@ mod body_splice_worker_tests {
                 .is_some_and(|s| s.body_splice.is_none() && s.body_splice_pending.is_some()),
             "parked, not armed: the drain hook converts it"
         );
+        // Close ONLY the test-owned legs — see the pump test: the
+        // session's StreamFd owns up_leg/down_leg (issue #7).
         // SAFETY: owned descriptors.
         unsafe {
             libc::close(resp_writer);
-            libc::close(up_leg);
-            libc::close(down_leg);
             libc::close(reader);
         }
     }
@@ -2330,7 +2344,6 @@ mod body_splice_worker_tests {
 mod upstream_connect_order_tests {
     use super::*;
     use crate::engine::{Cqe, Poll};
-    use std::os::fd::AsRawFd as _;
     use std::os::unix::net::UnixListener;
 
     fn mio_test_worker() -> WorkerState {

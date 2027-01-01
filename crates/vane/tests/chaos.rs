@@ -37,6 +37,35 @@ fn temp_config(toml: String) -> (tempfile::TempDir, String) {
     (dir, path.to_str().expect("utf8").to_owned())
 }
 
+/// Raises the process soft fd limit to `min(hard, want)`. The churn
+/// suite holds hundreds of short-lived sockets in ONE fd table: the
+/// test process, its in-process proxy (`spawn_proxy` runs the server
+/// on a thread), and every sibling chaos test share it. A stock 1024
+/// soft limit on constrained CI hosts (e.g. hosting01, issue #7)
+/// turns the RST churn into spurious EMFILE reds; raising soft up to
+/// hard needs no privileges. A host with a low HARD limit still runs
+/// the suite, just closer to the edge — the test does not depend on
+/// the bump succeeding.
+fn raise_fd_floor(want: u64) {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit with a valid out-struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
+    }
+    let target = want.min(lim.rlim_max);
+    if lim.rlim_cur >= target {
+        return;
+    }
+    let old = lim.rlim_cur;
+    lim.rlim_cur = target;
+    // SAFETY: soft <= hard; no capability required.
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+    eprintln!("chaos: fd soft limit {old} -> {target} (rc={rc})");
+}
+
 fn spawn_proxy(cfg_path: String) {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -347,6 +376,7 @@ force_mio = true
 #[test]
 fn chaos_conn_churn_under_traffic() {
     let _serial = serial::lock();
+    raise_fd_floor(8192);
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let upstream = listener.local_addr().expect("addr");

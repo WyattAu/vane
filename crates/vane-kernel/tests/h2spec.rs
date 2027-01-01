@@ -203,10 +203,25 @@ fn h2spec_generic_suite_passes() {
         }
     });
 
-    let output = Command::new(&h2spec)
+    let output = match Command::new(&h2spec)
         .args(["generic", "-p", &port.to_string(), "-o", "5"])
         .output()
-        .expect("spawn h2spec");
+    {
+        Ok(output) => output,
+        // The binary probed clean but vanished before exec (tmp
+        // reaper, checkout churn): the same environmental class as
+        // the missing-binary skip above — skip with a reason, not a
+        // red. A binary that RUNS and reports failures stays red
+        // (real conformance result).
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "h2spec binary vanished between probe and exec ({}) — skipping external conformance",
+                h2spec.display()
+            );
+            return;
+        }
+        Err(err) => panic!("cannot exec h2spec at {}: {err}", h2spec.display()),
+    };
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     eprintln!(
