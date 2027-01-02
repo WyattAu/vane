@@ -942,8 +942,12 @@ impl WorkerState {
             return false;
         };
         crate::dbg_trace!("DIAL fd={fd} slot={slot}");
-        // Attach is a NEW upstream: reset the per-dial delivered-guard.
-        s.upstream_connected_delivered = false;
+        // Attach is a NEW upstream and the caller drives
+        // `on_upstream_connected` synchronously right after this returns
+        // (pooled conn is already connected), so the delivery has
+        // happened: the connected guard stays satisfied for later
+        // re-arms of the upstream read.
+        s.upstream_connected_delivered = true;
         s.upstream = Some(StreamFd(fd));
         if s.urslot.is_none() {
             if let Some(uslot) = self.pool.take() {
