@@ -430,6 +430,7 @@ force_mio = true
     });
     let cert_pem_path = cache.join("cert.pem");
     let first_pem = wait_cache_cert(&cert_pem_path);
+    wait_bound(proxy_addr);
 
     // 1. First request presents SVID A.
     let resp = request(proxy_addr, "/one");
@@ -483,4 +484,17 @@ fn wait_cache_cert(path: &std::path::Path) -> String {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// The Workload API cache materializes before the proxy binds its
+/// listener, so a cert-cache wait alone can race the bind and connect
+/// before the socket is accepting.
+fn wait_bound(addr: SocketAddr) {
+    for _ in 0..80 {
+        if std::net::TcpStream::connect(addr).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("proxy never bound {addr}");
 }
