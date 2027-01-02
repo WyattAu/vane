@@ -123,8 +123,16 @@ fn request(proxy: std::net::SocketAddr, req: &[u8]) -> String {
 /// full vane (runtime + workers + SO_REUSEPORT listeners) for the
 /// process lifetime — leaked listeners on reused ephemeral ports
 /// steal connections from later tests (docs/h2-streaming-flake.md).
+/// The drop also JOINS the server thread: shutdown signal alone lets
+/// the drain (workers get a 30 s deadline) overlap the next test — the
+/// outliving config watcher logged `No such file or directory` warns
+/// after the scenario's TempDir was deleted, and that captured noise
+/// is exactly what the #7 census recorded as the hot-reload test's
+/// failure. Joining makes teardown deterministic: when the guard is
+/// gone, so are the runtime, the listeners, and the watcher.
 struct ServerGuard {
     tx: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for ServerGuard {
@@ -132,12 +140,15 @@ impl Drop for ServerGuard {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(());
         }
+        if let Some(h) = self.thread.take() {
+            h.join().expect("scenario server thread panicked");
+        }
     }
 }
 
 fn spawn_proxy(cfg_path: String) -> ServerGuard {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -152,7 +163,10 @@ fn spawn_proxy(cfg_path: String) -> ServerGuard {
         }));
         assert_eq!(code, 0);
     });
-    ServerGuard { tx: Some(tx) }
+    ServerGuard {
+        tx: Some(tx),
+        thread: Some(thread),
+    }
 }
 
 fn wait_bound(proxy: std::net::SocketAddr) {

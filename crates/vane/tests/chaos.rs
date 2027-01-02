@@ -66,21 +66,52 @@ fn raise_fd_floor(want: u64) {
     eprintln!("chaos: fd soft limit {old} -> {target} (rc={rc})");
 }
 
-fn spawn_proxy(cfg_path: String) {
-    std::thread::spawn(move || {
+/// In-process scenario server with deterministic reaping: `drop` sends
+/// the shutdown signal and JOINS the server thread, so no runtime,
+/// worker listener, or config watcher outlives its test. Without the
+/// join the servers drained asynchronously (workers get a 30 s drain
+/// deadline): all four scenarios leaked a full server into every later
+/// test's fd table, and the still-running config watcher logged
+/// `No such file or directory` warns after the scenario's TempDir was
+/// deleted — captured stderr noise that the #7 census misread as the
+/// hot-reload test's failure cause.
+struct ServerGuard {
+    tx: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for ServerGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.thread.take() {
+            h.join().expect("scenario server thread panicked");
+        }
+    }
+}
+
+fn spawn_proxy(cfg_path: String) -> ServerGuard {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let thread = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .expect("runtime");
-        let _ = rt.block_on(vane::server::run(vane::server::RunOptions {
+        let code = rt.block_on(vane::server::run(vane::server::RunOptions {
             config_path: Some(cfg_path),
             handover_from: None,
             handover_to: None,
             shutdown_after: None,
             force_mio: true,
-            shutdown: None,
+            shutdown: Some(rx),
         }));
+        assert_eq!(code, 0, "scenario server exited non-zero");
     });
+    ServerGuard {
+        tx: Some(tx),
+        thread: Some(thread),
+    }
 }
 
 fn wait_bound(proxy: std::net::SocketAddr, secs: u64) -> bool {
@@ -182,7 +213,7 @@ enabled = false
 force_mio = true
 "#
     ));
-    spawn_proxy(cfg);
+    let _guard = spawn_proxy(cfg);
     let proxy: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
     assert!(wait_bound(proxy, 10), "proxy up");
 
@@ -318,14 +349,24 @@ enabled = false
 force_mio = true
 "#
     ));
-    spawn_proxy(cfg);
+    let _guard = spawn_proxy(cfg);
     let proxy: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
     assert!(wait_bound(proxy, 10));
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let mut saw_200 = 0u64;
     let mut saw_other = Vec::new();
-    let mut toggle_at = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    // The FIRST up window is the test's only guaranteed source of 200s:
+    // once the breaker trips (it does, quickly — every down window feeds
+    // the failure window), later up windows legitimately return 503
+    // until the open window expires. A 500 ms first window required ~11
+    // polls to complete inside it; under machine load a poll cycle
+    // (sleep + full HTTP round trip) stretches past 50 ms and the
+    // completed-200 count fell below the assert (issue #7: saw 6). Three
+    // seconds keeps ~30 polls even at loaded cycle times while leaving
+    // seven seconds of 400 ms flap — enough down windows to trip the
+    // breaker, which is the behavior under test.
+    let mut toggle_at = std::time::Instant::now() + std::time::Duration::from_millis(3000);
     let mut backend_up = true;
     let mut other_ok = true;
 
@@ -351,12 +392,29 @@ force_mio = true
     assert!(saw_200 > 10, "must serve when up ({saw_200})");
     assert!(other_ok, "invalid statuses during flap: {saw_other:?}");
 
-    // Steady up: 200 must return reliably. The wait exceeds the
-    // breaker's open window (5 s, `vane_breaker_config`) plus the
-    // half-open probe budget, so this measures recovery rather than the
-    // breaker doing exactly what it is supposed to do.
+    // Steady up: 200 must return reliably. The breaker's open window is
+    // 5 s (`vane_breaker_config`) counted from the LAST failure, and the
+    // half-open probes add their own relay latency — under machine load
+    // a fixed sleep past the flap loop raced that budget and every
+    // steady check got 503s (issue #7). Instead of assuming recovery
+    // lands inside a constant, WAIT for it: poll until the first 200
+    // (generous cap), then require the steady stream to hold. A breaker
+    // that never recovers still fails here — 20 s covers open window +
+    // probes many times over.
     control.store(true, std::sync::atomic::Ordering::Relaxed);
-    std::thread::sleep(std::time::Duration::from_millis(6500));
+    let recovery_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut recovered = false;
+    while std::time::Instant::now() < recovery_deadline {
+        if matches!(get(proxy, "t.test", "/x"), Ok(200)) {
+            recovered = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        recovered,
+        "breaker never recovered within 20 s of steady up"
+    );
     let mut final_200 = 0;
     for _ in 0..10 {
         if matches!(get(proxy, "t.test", "/x"), Ok(200)) {
@@ -419,7 +477,7 @@ enabled = false
 force_mio = true
 "#
     ));
-    spawn_proxy(cfg);
+    let _guard = spawn_proxy(cfg);
     let proxy: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().expect("addr");
     assert!(wait_bound(proxy, 10));
 
@@ -450,19 +508,39 @@ force_mio = true
         }
     });
 
-    // Well-behaved traffic must keep getting 200s throughout.
+    // Well-behaved traffic must keep getting 200s throughout. The
+    // invariants are per-request, not per-wall-clock: a fixed `ok > 50`
+    // over an 8 s budget silently assumes ~7 completed round trips per
+    // second, which machine load breaks without any churn involvement
+    // (issue #7 in-run: 39 ok, empty bad list — pure cycle-time stretch).
+    // What must hold under any load: the proxy answered (a floor of
+    // completions, tolerating ~800 ms worst-case cycles), every answer
+    // was contractually valid, and errors (refused/timeout — the wedge
+    // signature) stay rare. A wedged worker collapses the 200 share;
+    // that, not raw throughput, is the starvation detector.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
     let mut ok = 0u64;
+    let mut err = 0u64;
     let mut bad = Vec::new();
     while std::time::Instant::now() < deadline {
         match get(proxy, "c.test", "/x") {
             Ok(200) => ok += 1,
             Ok(c) => bad.push(c),
-            Err(_) => {} // refused only if the worker wedged — caught by count
+            Err(_) => err += 1,
         }
     }
-    assert!(ok > 50, "churn must not starve traffic ({ok} ok)");
+    let served = ok + err + bad.len() as u64;
+    assert!(
+        served > 10,
+        "proxy must answer during churn ({served} served)"
+    );
     assert!(bad.is_empty(), "churn must not corrupt answers: {bad:?}");
+    let ok_share = f64::from(u32::try_from(ok).expect("ok count")) / served as f64;
+    assert!(
+        ok_share >= 0.98,
+        "churn must not starve traffic ({ok} ok / {err} err / {} bad of {served})",
+        bad.len()
+    );
 
     churn_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     churner.join().expect("churner join");
