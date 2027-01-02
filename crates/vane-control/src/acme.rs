@@ -1056,9 +1056,6 @@ mod mock_server_tests {
                             };
                             let (status, body, extra) = route(&base, &method, &path, n, &pem);
                             write_response(&mut s, status, &body, &extra);
-                            if method == "GET" {
-                                break; // directory fetch is one-shot
-                            }
                         }
                     });
                 }
