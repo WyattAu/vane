@@ -61,7 +61,6 @@ fn temp_config(toml: String) -> (tempfile::TempDir, String) {
 
 struct ServerGuard {
     tx: Option<tokio::sync::oneshot::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for ServerGuard {
@@ -69,15 +68,12 @@ impl Drop for ServerGuard {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(());
         }
-        if let Some(h) = self.thread.take() {
-            h.join().expect("boundary-sweep server thread panicked");
-        }
     }
 }
 
 fn spawn_proxy(cfg_path: String) -> ServerGuard {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let thread = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -92,10 +88,31 @@ fn spawn_proxy(cfg_path: String) -> ServerGuard {
         }));
         assert_eq!(code, 0);
     });
-    ServerGuard {
-        tx: Some(tx),
-        thread: Some(thread),
+    ServerGuard { tx: Some(tx) }
+}
+
+/// Raises the process soft fd limit to `min(hard, want)`. Every sweep
+/// round starts a fresh in-process proxy; the servers drain on their
+/// 30 s shutdown deadline, so ~100 of them hold their worker/listener
+/// fds concurrently and a stock 1024 soft limit hits EMFILE mid-sweep
+/// (issue #7). Raising soft up to hard needs no privileges.
+fn raise_fd_floor(want: u64) {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit with a valid out-struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
     }
+    let target = want.min(lim.rlim_max);
+    if lim.rlim_cur >= target {
+        return;
+    }
+    lim.rlim_cur = target;
+    // SAFETY: soft <= hard; no capability required.
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) };
+    eprintln!("boundary-sweep: fd soft limit raised to {target} (rc={rc})");
 }
 
 fn wait_bound(proxy: std::net::SocketAddr) {
@@ -222,6 +239,7 @@ fn spawn_shim_backend(split: usize, frame_split: usize) -> std::net::SocketAddr 
 #[test]
 fn h2_upstream_leg_survives_every_response_split() {
     let _serial = lock_serial();
+    raise_fd_floor(8192);
     use vane::h2_client::{H2Upstream, UpstreamEvent};
 
     // The origin response length bounds the sweep of the h1-side split.
