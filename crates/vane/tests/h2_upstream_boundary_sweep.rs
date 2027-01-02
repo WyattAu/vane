@@ -61,6 +61,7 @@ fn temp_config(toml: String) -> (tempfile::TempDir, String) {
 
 struct ServerGuard {
     tx: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for ServerGuard {
@@ -68,12 +69,15 @@ impl Drop for ServerGuard {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(());
         }
+        if let Some(h) = self.thread.take() {
+            h.join().expect("boundary-sweep server thread panicked");
+        }
     }
 }
 
 fn spawn_proxy(cfg_path: String) -> ServerGuard {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -88,7 +92,10 @@ fn spawn_proxy(cfg_path: String) -> ServerGuard {
         }));
         assert_eq!(code, 0);
     });
-    ServerGuard { tx: Some(tx) }
+    ServerGuard {
+        tx: Some(tx),
+        thread: Some(thread),
+    }
 }
 
 fn wait_bound(proxy: std::net::SocketAddr) {
