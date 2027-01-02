@@ -1080,6 +1080,17 @@ impl WorkerState {
         if s.upstream.is_none() {
             return;
         }
+        // Event ordering (issue #5): the upstream read is armed only
+        // once the connected delivery has run. A fresh dial whose
+        // connect is still pending can drain the downstream write queue
+        // (continue_downstream_write), and arming here would let the
+        // peer's first bytes — h2 servers send SETTINGS on accept —
+        // complete and dispatch as UpstreamRead before the Connect CQE
+        // delivers on_upstream_connected. The h2up session then reads
+        // the SETTINGS frame as an h1 response and 502s.
+        if !s.upstream_connected_delivered {
+            return;
+        }
         // Read throttling: pause while the client-bound write queue is
         // backed up (resumed from the downstream write-completion path).
         if s.pending_down.len() > 2 * self.pool.buf_size() {
