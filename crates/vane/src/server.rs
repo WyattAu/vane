@@ -1098,9 +1098,13 @@ pub async fn run(opts: RunOptions) -> i32 {
     // ---- Access-log drain: render one JSON line per transaction into
     // the configured sink (stderr by default). Dropping on a full ring
     // is preferable to ever blocking a worker.
+    let mut access_log_stop: Option<Arc<std::sync::atomic::AtomicBool>> = None;
     if config.access_log.enabled {
         let logs = access_logs.clone();
         let path = config.access_log.path.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_task = Arc::clone(&stop);
+        access_log_stop = Some(stop);
         tokio::task::spawn_blocking(move || {
             let mut file = path.and_then(|p| {
                 std::fs::OpenOptions::new()
@@ -1126,6 +1130,9 @@ pub async fn run(opts: RunOptions) -> i32 {
                             let _ = std::io::stderr().write_all(out.as_bytes());
                         }
                     }
+                }
+                if stop_task.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
                 }
                 if !any {
                     std::thread::sleep(Duration::from_millis(50));
@@ -1187,6 +1194,13 @@ pub async fn run(opts: RunOptions) -> i32 {
     tokio::select! {
         _ = shutdown.as_mut() => {}
         _ = ext_fut => {}
+    }
+
+    // The access-log drain is a spawn_blocking loop; dropping the runtime
+    // blocks until blocking tasks return, so in-process callers would hang
+    // forever on shutdown unless the loop is told to exit.
+    if let Some(stop) = &access_log_stop {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     if let Some(sock) = &opts.handover_to {
